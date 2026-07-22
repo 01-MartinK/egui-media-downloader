@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), window_subsystem = "windows")]
 #![expect(rustdoc::missing_crate_level_docs)]
 
-use eframe::egui;
+use eframe::egui::{self, InnerResponse};
 use log::info;
 
 #[derive(Default)]
@@ -41,6 +41,39 @@ fn main() -> eframe::Result {
     )
 }
 
+fn create_youtube_tab(app: &mut MyApp, ctx: &egui::Context) -> InnerResponse<()> {
+    egui::CentralPanel::default().show(ctx, |ui| {
+        ui.vertical(|ui| {
+            ui.label("SOURCE URL");
+            ui.horizontal(|ui| {
+                ui.text_edit_singleline(&mut app.url);
+                if ui.button("Paste").clicked() {}
+            });
+            ui.horizontal(|ui| {
+                if ui.button("Download").clicked() {
+                    info!("Download video")
+                }
+            });
+        });
+    })
+}
+
+fn create_twitter_tab(app: &mut MyApp, ctx: &egui::Context) -> InnerResponse<()> {
+    egui::CentralPanel::default().show(ctx, |ui| {})
+}
+
+fn create_4chan_tab(app: &mut MyApp, ctx: &egui::Context) -> InnerResponse<()> {
+    egui::CentralPanel::default().show(ctx, |ui| {})
+}
+
+fn get_tab(app: &mut MyApp, ctx: &egui::Context) -> InnerResponse<()> {
+    match app.tab {
+        Tabs::Youtube => create_youtube_tab(app, ctx),
+        Tabs::Twitter => create_twitter_tab(app, ctx),
+        Tabs::Chan => create_4chan_tab(app, ctx),
+    }
+}
+
 impl eframe::App for MyApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         egui::TopBottomPanel::top("top_panel").show(ctx, |ui| {
@@ -58,20 +91,8 @@ impl eframe::App for MyApp {
                 }
             });
         });
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.vertical(|ui| {
-                ui.label("SOURCE URL");
-                ui.horizontal(|ui| {
-                    ui.text_edit_singleline(&mut self.url);
-                    if ui.button("Paste").clicked() {}
-                });
-                ui.horizontal(|ui| {
-                    if ui.button("Download").clicked() {
-                        info!("Download video")
-                    }
-                });
-            });
-        });
+
+        get_tab(self, ctx);
 
         if ctx.input(|i| i.viewport().close_requested()) {
             if self.allowed_to_close {
