@@ -1,10 +1,9 @@
 #![cfg_attr(not(debug_assertions), window_subsystem = "windows")]
 #![expect(rustdoc::missing_crate_level_docs)]
 
-use eframe::egui::{self, InnerResponse};
-use log::info;
+use eframe::egui;
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 enum Tabs {
     #[default]
     Youtube,
@@ -14,11 +13,10 @@ enum Tabs {
 
 #[derive(Default)]
 struct MyApp {
+    picked_path: Option<String>,
     url: String,
-    save_path: Option<String>,
     show_confirmation_dialog: bool,
     allowed_to_close: bool,
-    cancel_downloads: bool,
     tab: Tabs,
 }
 
@@ -41,58 +39,39 @@ fn main() -> eframe::Result {
     )
 }
 
-fn create_youtube_tab(app: &mut MyApp, ctx: &egui::Context) -> InnerResponse<()> {
-    egui::CentralPanel::default().show(ctx, |ui| {
-        ui.vertical(|ui| {
-            ui.label("SOURCE URL");
-            ui.horizontal(|ui| {
-                ui.text_edit_singleline(&mut app.url);
-                if ui.button("Paste").clicked() {}
-            });
-            ui.horizontal(|ui| {
-                if ui.button("Download").clicked() {
-                    info!("Download video")
-                }
-            });
-        });
-    })
-}
-
-fn create_twitter_tab(app: &mut MyApp, ctx: &egui::Context) -> InnerResponse<()> {
-    egui::CentralPanel::default().show(ctx, |ui| {})
-}
-
-fn create_4chan_tab(app: &mut MyApp, ctx: &egui::Context) -> InnerResponse<()> {
-    egui::CentralPanel::default().show(ctx, |ui| {})
-}
-
-fn get_tab(app: &mut MyApp, ctx: &egui::Context) -> InnerResponse<()> {
-    match app.tab {
-        Tabs::Youtube => create_youtube_tab(app, ctx),
-        Tabs::Twitter => create_twitter_tab(app, ctx),
-        Tabs::Chan => create_4chan_tab(app, ctx),
-    }
-}
-
 impl eframe::App for MyApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         egui::TopBottomPanel::top("top_panel").show(ctx, |ui| {
+            ui.label("Select link type");
             ui.horizontal(|ui| {
-                if ui.button("Youtube").clicked() {
-                    self.tab = Tabs::Youtube;
-                }
-
-                if ui.button("Twitter").clicked() {
-                    self.tab = Tabs::Twitter;
-                }
-
-                if ui.button("4Chan").clicked() {
-                    self.tab = Tabs::Chan;
-                }
+                ui.radio_value(&mut self.tab, Tabs::Youtube, "Youtube");
+                ui.radio_value(&mut self.tab, Tabs::Twitter, "Twitter");
+                ui.radio_value(&mut self.tab, Tabs::Chan, "4Chan");
             });
         });
 
-        get_tab(self, ctx);
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.vertical(|ui| {
+                ui.label("SOURCE URL");
+                ui.horizontal(|ui| {
+                    ui.text_edit_singleline(&mut self.url);
+                    if ui.button("Paste").clicked() {}
+                });
+
+                ui.label("Donwload Directory");
+                ui.horizontal(|ui| {
+                    ui.label(self.picked_path.as_deref().unwrap_or("No path selected"));
+                    if ui.button("Select folder…").clicked()
+                        && let Some(path) = rfd::FileDialog::new().pick_folder()
+                    {
+                        self.picked_path = Some(path.display().to_string());
+                    }
+                });
+            });
+        });
+
+        egui::TopBottomPanel::bottom("bottom_panel")
+            .show(ctx, |ui| if ui.button("Download").clicked() {});
 
         if ctx.input(|i| i.viewport().close_requested()) {
             if self.allowed_to_close {
