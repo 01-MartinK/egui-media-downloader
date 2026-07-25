@@ -1824,6 +1824,7 @@ dependencies = [
 name = "media-downloader"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "eframe",
  "env_logger",
  "log",

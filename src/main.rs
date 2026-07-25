@@ -2,6 +2,7 @@
 #![expect(rustdoc::missing_crate_level_docs)]
 
 use eframe::egui;
+use log::info;
 
 #[derive(Default, PartialEq)]
 enum Tabs {
@@ -55,7 +56,13 @@ impl eframe::App for MyApp {
                 ui.label("SOURCE URL");
                 ui.horizontal(|ui| {
                     ui.text_edit_singleline(&mut self.url);
-                    if ui.button("Paste").clicked() {}
+                    if ui.button("Paste").clicked() {
+                        if let Ok(mut clipboard) = arboard::Clipboard::new() {
+                            if let Ok(text) = clipboard.get_text() {
+                                self.url = text;
+                            }
+                        }
+                    }
                 });
 
                 ui.label("Donwload Directory");
@@ -67,11 +74,11 @@ impl eframe::App for MyApp {
                         self.picked_path = Some(path.display().to_string());
                     }
                 });
+                if ui.button("Download").clicked() {
+                    info!("Download");
+                }
             });
         });
-
-        egui::TopBottomPanel::bottom("bottom_panel")
-            .show(ctx, |ui| if ui.button("Download").clicked() {});
 
         if ctx.input(|i| i.viewport().close_requested()) {
             if self.allowed_to_close {
