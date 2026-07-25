@@ -2,14 +2,22 @@
 #![expect(rustdoc::missing_crate_level_docs)]
 
 use eframe::egui;
-use log::info;
+use log::{error, info};
+use std::fmt;
+use std::process::Command;
 
-#[derive(Default, PartialEq)]
+#[derive(Default, PartialEq, Debug)]
 enum Tabs {
     #[default]
     Youtube,
     Twitter,
     Chan,
+}
+
+impl fmt::Display for Tabs {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{:?}", self)
+    }
 }
 
 #[derive(Default)]
@@ -19,6 +27,7 @@ struct MyApp {
     show_confirmation_dialog: bool,
     allowed_to_close: bool,
     tab: Tabs,
+    download: bool,
 }
 
 impl MyApp {
@@ -76,6 +85,7 @@ impl eframe::App for MyApp {
                 });
                 if ui.button("Download").clicked() {
                     info!("Download");
+                    self.download = true;
                 }
             });
         });
@@ -85,6 +95,22 @@ impl eframe::App for MyApp {
             } else {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.show_confirmation_dialog = true;
+            }
+        }
+
+        if self.download {
+            self.download = false;
+            let output = Command::new("./dist/img_downloader")
+                .arg(self.tab.to_string())
+                .arg(&self.url)
+                .arg(self.picked_path.clone().unwrap_or(String::from("test")))
+                .output()
+                .expect("Failed to execute downloader");
+
+            if output.status.success() {
+                info!("{}", String::from_utf8_lossy(&output.stdout));
+            } else {
+                error!("Failed");
             }
         }
 

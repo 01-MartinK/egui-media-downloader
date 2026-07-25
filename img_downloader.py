@@ -9,6 +9,14 @@ import yt_dlp
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
 
+def ensure_target_dir(target_dir):
+    try:
+        os.makedirs(target_dir, exist_ok=True)
+    except OSError as e:
+        print(f"Error: Could not create target directory '{target_dir}': {e}")
+        sys.exit(1)
+
+
 def download_4chan(url, save_dir):
     print(f"\nFetching 4chan thread: {url}...")
     try:
@@ -130,23 +138,29 @@ def download_twitter(url, save_dir):
 
 
 def main():
-    # Enforce exactly 2 command-line arguments (+ script name = 3)
-    if len(sys.argv) != 3:
-        print("Usage: python media_downloader.py [type] [url]")
+    # Enforce exactly 3 command-line arguments (+ script name = 4)
+    if len(sys.argv) != 4:
+        print("Usage: python media_downloader.py [type] [url] [target]")
         print("Supported types: youtube, twitter, 4chan")
         sys.exit(1)
 
     media_type = sys.argv[1].lower().strip()
     url = sys.argv[2].strip()
-    current_dir = os.path.dirname(os.path.abspath(__file__))
+    target_dir = sys.argv[3].strip()
+
+    if not os.path.isabs(target_dir):
+        current_dir = os.path.dirname(os.path.abspath(__file__))
+        target_dir = os.path.join(current_dir, target_dir)
+
+    ensure_target_dir(target_dir)
 
     # Router logic matching your type argument
     if media_type == "4chan":
-        download_4chan(url, current_dir)
+        download_4chan(url, target_dir)
     elif media_type == "youtube":
-        download_youtube(url, current_dir)
+        download_youtube(url, target_dir)
     elif media_type == "twitter":
-        download_twitter(url, current_dir)
+        download_twitter(url, target_dir)
     else:
         print(
             f"Error: Unknown type '{media_type}'. Choose from: youtube, twitter, 4chan"
