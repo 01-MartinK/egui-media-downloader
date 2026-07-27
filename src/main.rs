@@ -186,11 +186,10 @@ impl MyApp {
                     Ok(message) => {
                         if message.is_empty() {
                             info!("Download completed successfully.");
-                            self.status_message = Some(String::from("Download completed."));
                         } else {
                             info!("{message}");
-                            self.status_message = Some(message);
                         }
+                        self.status_message = None;
                         self.status_is_error = false;
                     }
                     Err(message) => {
