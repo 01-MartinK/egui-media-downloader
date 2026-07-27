@@ -1,20 +1,38 @@
 import os
-import sys
 import re
+import sys
+from pathlib import Path
+
 import requests
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin, urlparse
 import yt_dlp
+from yt_dlp.utils import DownloadError
 
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
 
 def ensure_target_dir(target_dir):
+    target_path = Path(target_dir).expanduser()
     try:
-        os.makedirs(target_dir, exist_ok=True)
-    except OSError as e:
-        print(f"Error: Could not create target directory '{target_dir}': {e}")
-        sys.exit(1)
+        target_path.mkdir(parents=True, exist_ok=True)
+    except OSError as err:
+        raise RuntimeError(
+            f"Could not create target directory '{target_path}': {err}"
+        ) from err
+
+    if not target_path.is_dir():
+        raise RuntimeError(f"Target path is not a directory: '{target_path}'")
+
+    return target_path.resolve()
+
+
+def validate_url(url):
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError("A valid http or https URL is required.")
+
+    return url
 
 
 def download_4chan(url, save_dir):
@@ -22,19 +40,18 @@ def download_4chan(url, save_dir):
     try:
         response = requests.get(url, headers=HEADERS, timeout=15)
         response.raise_for_status()
-    except Exception as e:
-        print(f"Error: Failed to retrieve thread: {e}")
-        return
+    except requests.RequestException as err:
+        raise RuntimeError(f"Failed to retrieve thread: {err}") from err
 
     soup = BeautifulSoup(response.text, "html.parser")
     file_links = soup.find_all("a", class_="fileThumb")
 
     if not file_links:
-        print("Error: No high-res images found. Check the thread link.")
-        return
+        raise RuntimeError("No high-res images found. Check the thread link.")
 
     print(f"Found {len(file_links)} files. Downloading...")
     download_count = 0
+    errors = []
     valid_extensions = (".jpg", ".jpeg", ".png", ".gif", ".webm")
 
     for link in file_links:
@@ -50,19 +67,26 @@ def download_4chan(url, save_dir):
 
         try:
             img_response = requests.get(
-                img_url, headers=HEADERS, timeout=10, stream=True
+                img_url, headers=HEADERS, timeout=15, stream=True
             )
-            if img_response.status_code == 200:
-                with open(os.path.join(save_dir, filename), "wb") as f:
-                    for chunk in img_response.iter_content(1024):
+            img_response.raise_for_status()
+            with open(save_dir / filename, "wb") as f:
+                for chunk in img_response.iter_content(chunk_size=8192):
+                    if chunk:
                         f.write(chunk)
-                download_count += 1
-            else:
-                print(f"Skipped ({img_response.status_code}): {filename}")
-        except Exception as e:
-            print(f"Error downloading {filename}: {e}")
+            download_count += 1
+        except (requests.RequestException, OSError) as err:
+            errors.append(f"{filename}: {err}")
+            print(f"Error downloading {filename}: {err}", file=sys.stderr)
 
-    print(f"Done! Downloaded {download_count} full-res files.")
+    if download_count == 0:
+        if errors:
+            raise RuntimeError(f"Failed to download any files. First error: {errors[0]}")
+        raise RuntimeError("No downloadable files matched the supported file types.")
+
+    message = f"Done! Downloaded {download_count} full-res files."
+    print(message)
+    return message
 
 
 def download_youtube(url, save_dir):
@@ -76,16 +100,19 @@ def download_youtube(url, save_dir):
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             ydl.download([url])
-        print("Done! YouTube download complete.")
-    except Exception as e:
-        print(f"Error: YouTube download failed: {e}")
+    except DownloadError as err:
+        raise RuntimeError(f"YouTube download failed: {err}") from err
+
+    message = "Done! YouTube download complete."
+    print(message)
+    return message
 
 
 def download_twitter(url, save_dir):
     print(f"\nAnalyzing X/Twitter link: {url}...")
     url = url.replace("x.com", "twitter.com")
+    video_error = None
 
-    # Try video extraction via yt-dlp first
     ydl_opts = {
         "format": "bestvideo+bestaudio/best",
         "outtmpl": os.path.join(save_dir, "%(id)s.%(ext)s"),
@@ -96,27 +123,33 @@ def download_twitter(url, save_dir):
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=False)
-            if info and "extractor" in info:
+            formats = (info.get("formats") or []) if info else []
+            has_video = (info or {}).get("vcodec") not in (None, "none") or any(
+                fmt.get("vcodec") not in (None, "none") for fmt in formats
+            )
+
+            if has_video:
                 print("Video detected. Downloading via yt-dlp...")
                 ydl.download([url])
-                print("Done! Video downloaded.")
-                return
-    except Exception:
-        pass
+                message = "Done! Video downloaded."
+                print(message)
+                return message
+    except DownloadError as err:
+        video_error = err
 
-    # Fallback to Image Scraping via vxtwitter
     print("No video stream found. Checking for images...")
     render_url = url.replace("twitter.com", "vxtwitter.com")
     try:
         response = requests.get(render_url, headers=HEADERS, timeout=10)
+        response.raise_for_status()
         soup = BeautifulSoup(response.text, "html.parser")
         meta_images = soup.find_all("meta", property="og:image")
 
         if not meta_images:
-            print("Error: No media assets discovered on this tweet.")
-            return
+            raise RuntimeError("No media assets discovered on this tweet.")
 
         tweet_id = url.split("/status/")[-1].split("?")[0]
+        download_count = 0
         for idx, meta in enumerate(meta_images):
             img_url = meta.get("content")
             if not img_url:
@@ -128,45 +161,70 @@ def download_twitter(url, save_dir):
                 img_url = img_url.split("?")[0] + "?format=png&name=large"
 
             filename = f"tweet_{tweet_id}_{idx + 1}.png"
-            img_data = requests.get(img_url, headers=HEADERS).content
-            with open(os.path.join(save_dir, filename), "wb") as f:
-                f.write(img_data)
+            img_response = requests.get(img_url, headers=HEADERS, timeout=15)
+            img_response.raise_for_status()
+            with open(save_dir / filename, "wb") as f:
+                f.write(img_response.content)
+            download_count += 1
             print(f"Downloaded: {filename}")
 
-    except Exception as e:
-        print(f"Error: Image extraction failed: {e}")
+        if download_count == 0:
+            raise RuntimeError("No downloadable images were found on this tweet.")
+
+        message = f"Done! Downloaded {download_count} image(s)."
+        print(message)
+        return message
+
+    except (requests.RequestException, OSError, RuntimeError) as err:
+        if video_error:
+            raise RuntimeError(
+                f"Image extraction failed: {err}. yt-dlp also failed to download video: {video_error}"
+            ) from err
+
+        raise RuntimeError(f"Image extraction failed: {err}") from err
 
 
 def main():
-    # Enforce exactly 3 command-line arguments (+ script name = 4)
     if len(sys.argv) != 4:
-        print("Usage: python media_downloader.py [type] [url] [target]")
-        print("Supported types: youtube, twitter, 4chan")
-        sys.exit(1)
+        print("Usage: python img_downloader.py [type] [url] [target]", file=sys.stderr)
+        print("Supported types: youtube, twitter, 4chan", file=sys.stderr)
+        return 1
 
     media_type = sys.argv[1].lower().strip()
-    url = sys.argv[2].strip()
+    raw_url = sys.argv[2].strip()
     target_dir = sys.argv[3].strip()
 
-    if not os.path.isabs(target_dir):
-        current_dir = os.path.dirname(os.path.abspath(__file__))
-        target_dir = os.path.join(current_dir, target_dir)
+    try:
+        url = validate_url(raw_url)
 
-    ensure_target_dir(target_dir)
+        if not os.path.isabs(target_dir):
+            current_dir = os.path.dirname(os.path.abspath(__file__))
+            target_dir = os.path.join(current_dir, target_dir)
 
-    # Router logic matching your type argument
-    if media_type == "4chan":
-        download_4chan(url, target_dir)
-    elif media_type == "youtube":
-        download_youtube(url, target_dir)
-    elif media_type == "twitter":
-        download_twitter(url, target_dir)
-    else:
-        print(
-            f"Error: Unknown type '{media_type}'. Choose from: youtube, twitter, 4chan"
-        )
-        sys.exit(1)
+        target_dir = ensure_target_dir(target_dir)
+
+        downloaders = {
+            "4chan": download_4chan,
+            "youtube": download_youtube,
+            "twitter": download_twitter,
+        }
+
+        downloader = downloaders.get(media_type)
+        if downloader is None:
+            raise ValueError(
+                f"Unknown type '{media_type}'. Choose from: youtube, twitter, 4chan"
+            )
+
+        downloader(url, target_dir)
+    except (ValueError, RuntimeError) as err:
+        print(f"Error: {err}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("Error: Download cancelled by user.", file=sys.stderr)
+        return 130
+
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

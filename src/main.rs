@@ -3,7 +3,7 @@
 
 use eframe::egui;
 use log::{error, info};
-use std::fmt;
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
@@ -16,9 +16,13 @@ enum Tabs {
     Chan,
 }
 
-impl fmt::Display for Tabs {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{:?}", self)
+impl Tabs {
+    fn downloader_arg(&self) -> &'static str {
+        match self {
+            Self::Youtube => "youtube",
+            Self::Twitter => "twitter",
+            Self::Chan => "4chan",
+        }
     }
 }
 
@@ -40,30 +44,91 @@ impl MyApp {
         Self::default()
     }
 
-    fn validate_download(&self) -> Result<(String, String, String), String> {
+    fn validate_download(&self) -> Result<(String, String, PathBuf), String> {
         let target = self.url.trim();
         if target.is_empty() {
             return Err(String::from("Target URL cannot be empty."));
         }
 
-        let tab = self.tab.to_string();
-        if tab.trim().is_empty() {
-            return Err(String::from("A source tab must be selected."));
-        }
+        let tab = self.tab.downloader_arg().to_owned();
 
         let target_dir = self
             .picked_path
             .as_deref()
             .map(str::trim)
             .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
             .ok_or_else(|| String::from("A download directory must be selected."))?;
 
-        Ok((tab, target.to_owned(), target_dir.to_owned()))
+        if target_dir.exists() && !target_dir.is_dir() {
+            return Err(String::from(
+                "The selected download path exists but is not a directory.",
+            ));
+        }
+
+        Ok((tab, target.to_owned(), target_dir))
+    }
+
+    fn resolve_downloader_path() -> Result<PathBuf, String> {
+        let executable_name = if cfg!(target_os = "windows") {
+            "img_downloader.exe"
+        } else {
+            "img_downloader"
+        };
+
+        let mut candidates = Vec::new();
+
+        if let Ok(current_dir) = std::env::current_dir() {
+            candidates.push(current_dir.join("dist").join(executable_name));
+        }
+
+        let current_exe = std::env::current_exe()
+            .map_err(|err| format!("Failed to determine application path: {err}"))?;
+
+        for ancestor in current_exe.ancestors() {
+            candidates.push(ancestor.join("dist").join(executable_name));
+        }
+
+        candidates
+            .into_iter()
+            .find(|candidate| candidate.is_file())
+            .ok_or_else(|| {
+                format!(
+                    "Downloader executable not found. Expected '{executable_name}' inside a nearby dist directory."
+                )
+            })
+    }
+
+    fn paste_url_from_clipboard(&mut self) {
+        match arboard::Clipboard::new() {
+            Ok(mut clipboard) => match clipboard.get_text() {
+                Ok(text) => {
+                    self.url = text;
+                }
+                Err(err) => {
+                    self.status_message = Some(format!("Failed to read clipboard text: {err}"));
+                    self.status_is_error = true;
+                }
+            },
+            Err(err) => {
+                self.status_message = Some(format!("Failed to access clipboard: {err}"));
+                self.status_is_error = true;
+            }
+        }
     }
 
     fn start_download(&mut self, ctx: &egui::Context) {
         let (tab, url, target_dir) = match self.validate_download() {
             Ok(request) => request,
+            Err(message) => {
+                self.status_message = Some(message);
+                self.status_is_error = true;
+                return;
+            }
+        };
+
+        let downloader_path = match Self::resolve_downloader_path() {
+            Ok(path) => path,
             Err(message) => {
                 self.status_message = Some(message);
                 self.status_is_error = true;
@@ -80,21 +145,24 @@ impl MyApp {
         self.status_is_error = false;
 
         thread::spawn(move || {
-            let result = Command::new("./dist/img_downloader")
+            let result = Command::new(&downloader_path)
                 .arg(tab)
                 .arg(url)
-                .arg(target_dir)
+                .arg(&target_dir)
                 .output()
                 .map_err(|err| format!("Failed to execute downloader: {err}"))
                 .and_then(|output| {
                     if output.status.success() {
                         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
                     } else {
+                        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
                         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-                        if stderr.is_empty() {
-                            Err(String::from("Downloader failed."))
-                        } else {
+                        if !stderr.is_empty() {
                             Err(format!("Downloader failed: {stderr}"))
+                        } else if !stdout.is_empty() {
+                            Err(format!("Downloader failed: {stdout}"))
+                        } else {
+                            Err(format!("Downloader failed with status {}.", output.status))
                         }
                     }
                 });
@@ -176,15 +244,11 @@ impl eframe::App for MyApp {
                 ui.horizontal(|ui| {
                     ui.text_edit_singleline(&mut self.url);
                     if ui.button("Paste").clicked() {
-                        if let Ok(mut clipboard) = arboard::Clipboard::new() {
-                            if let Ok(text) = clipboard.get_text() {
-                                self.url = text;
-                            }
-                        }
+                        self.paste_url_from_clipboard();
                     }
                 });
 
-                ui.label("Donwload Directory");
+                ui.label("Download Directory");
                 ui.horizontal(|ui| {
                     ui.label(self.picked_path.as_deref().unwrap_or("No path selected"));
                     if ui.button("Select folder…").clicked()
@@ -212,12 +276,12 @@ impl eframe::App for MyApp {
             });
         });
 
-        if ctx.input(|i| i.viewport().close_requested()) {
-            if self.allowed_to_close {
-            } else {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.show_confirmation_dialog = true;
-            }
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.allowed_to_close
+            && self.download_in_progress
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.show_confirmation_dialog = true;
         }
 
         if self.show_confirmation_dialog {
